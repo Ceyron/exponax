@@ -2,7 +2,7 @@ import jax.numpy as jnp
 import pytest
 
 import exponax as ex
-from exponax.etdrk._utils import roots_of_unity
+from exponax.etdrk._utils import phi_functions, roots_of_unity
 
 
 def test_roots_of_unity():
@@ -104,3 +104,74 @@ def test_etdrk_convergence_order(order):
     assert rate > order - 0.25, (
         f"ETDRK{order}: expected rate ~{order}, got {rate:.2f} (errors: {errors})"
     )
+
+
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
+def test_etdrk_convergence_order_dispersive(order):
+    """
+    Verify the convergence order on the Korteweg-de Vries equation. Its linear
+    operator is purely imaginary, so the ETDRK coefficients are complex.
+    """
+    domain_extent = 2 * jnp.pi
+    num_points = 33
+    t_end = 0.3
+
+    grid = ex.make_grid(1, domain_extent, num_points)
+    u_0 = 1.5 * jnp.sin(grid) + 0.75 * jnp.cos(2 * grid)
+
+    def final_state(num_steps, order):
+        stepper = ex.stepper.KortewegDeVries(
+            1,
+            domain_extent,
+            num_points,
+            t_end / num_steps,
+            convection_scale=1.5,
+            dispersivity=0.05,
+            hyper_diffusivity=0.0,
+            single_channel=True,
+            conservative=True,
+            order=order,
+        )
+        return ex.repeat(stepper, num_steps)(u_0)
+
+    u_ref = final_state(256, 4)
+    errors = [
+        float(jnp.sqrt(jnp.mean((final_state(n, order) - u_ref) ** 2))) for n in (8, 16)
+    ]
+    rate = jnp.log2(errors[0] / errors[1])
+
+    # Orders two to four would show a rate of one with real coefficients.
+    assert rate > order - 0.5, (
+        f"ETDRK{order}: expected rate ~{order}, got {rate:.2f} (errors: {errors})"
+    )
+
+
+def test_phi_functions():
+    """Compare with a complex contour mean that stays away from the origin."""
+    radii = jnp.array([0.0, 1e-3, 0.5, 0.99, 1.01, 3.0, 20.0])
+    angles = jnp.array([0.5, 0.75, 1.0]) * jnp.pi
+    z = radii[:, None] * jnp.exp(1j * angles)
+
+    # 64 points on a circle of radius 2 around z
+    zeta = z[..., None] + 2 * roots_of_unity(64)
+    exp_zeta = jnp.exp(zeta)
+    references = (
+        jnp.mean((exp_zeta - 1) / zeta, axis=-1),
+        jnp.mean((exp_zeta - 1 - zeta) / zeta**2, axis=-1),
+        jnp.mean((exp_zeta - 1 - zeta - zeta**2 / 2) / zeta**3, axis=-1),
+    )
+
+    for phi, reference in zip(phi_functions(z), references, strict=True):
+        assert phi == pytest.approx(reference, abs=1e-5)
+
+
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
+def test_etdrk_coefficients_opposite_contour_node(order):
+    """The coefficients stay finite if L * dt is the negative of a contour node."""
+    linear_operator = -roots_of_unity(16)[None]
+    nonlinear_fun = ex.nonlin_fun.ZeroNonlinearFun(1, 30)
+    etdrk = getattr(ex.etdrk, f"ETDRK{order}")(1.0, linear_operator, nonlinear_fun)
+
+    for name, value in vars(etdrk).items():
+        if name.startswith("_coef"):
+            assert jnp.all(jnp.isfinite(value)), name

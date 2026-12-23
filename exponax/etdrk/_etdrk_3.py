@@ -4,7 +4,7 @@ from jaxtyping import Array, Complex
 
 from ..nonlin_fun import BaseNonlinearFun
 from ._base_etdrk import BaseETDRK
-from ._utils import roots_of_unity
+from ._utils import phi_functions, roots_of_unity
 
 
 class ETDRK3(BaseETDRK):
@@ -149,7 +149,10 @@ class ETDRK3(BaseETDRK):
         !!! note
             The numerically stable evaluation of the coefficients follows
             [Kassam and Trefethen
-            (2005)](https://doi.org/10.1137/S1064827502410633).
+            (2005)](https://doi.org/10.1137/S1064827502410633) where the linear
+            operator is real. Where it has an imaginary part, the coefficients
+            are complex and evaluated with
+            [`exponax.etdrk.phi_functions`][].
         """
         super().__init__(dt, linear_operator)
         self._nonlinear_fun = nonlinear_fun
@@ -158,8 +161,14 @@ class ETDRK3(BaseETDRK):
         roots = roots_of_unity(num_circle_points)
         L_dt = linear_operator * dt
 
+        # The contour means are real only if the linear operator is real. Where it
+        # has an imaginary part (odd derivatives), the coefficients are complex
+        # and evaluated with the phi functions instead.
+        is_real = L_dt.imag == 0
+        L_dt_real = jnp.where(is_real, L_dt, 0)
+
         def scan_body(accs, root):
-            lr = circle_radius * root + L_dt
+            lr = circle_radius * root + L_dt_real
             exp_lr = jnp.exp(lr)
             exp_lr_half = jnp.exp(lr / 2)
             c1 = ((exp_lr_half - 1) / lr).real
@@ -182,11 +191,14 @@ class ETDRK3(BaseETDRK):
         mean_c3 = s3 / num_circle_points
         mean_c4 = s4 / num_circle_points
         mean_c5 = s5 / num_circle_points
-        self._coef_1 = dt * mean_c1
-        self._coef_2 = dt * mean_c2
-        self._coef_3 = dt * mean_c3
-        self._coef_4 = dt * mean_c4
-        self._coef_5 = dt * mean_c5
+
+        phi_1, phi_2, phi_3 = phi_functions(jnp.where(is_real, 0, L_dt))
+        phi_1_half, _, _ = phi_functions(jnp.where(is_real, 0, L_dt / 2))
+        self._coef_1 = dt * jnp.where(is_real, mean_c1, phi_1_half / 2)
+        self._coef_2 = dt * jnp.where(is_real, mean_c2, phi_1)
+        self._coef_3 = dt * jnp.where(is_real, mean_c3, phi_1 - 3 * phi_2 + 4 * phi_3)
+        self._coef_4 = dt * jnp.where(is_real, mean_c4, 4 * phi_2 - 8 * phi_3)
+        self._coef_5 = dt * jnp.where(is_real, mean_c5, 4 * phi_3 - phi_2)
 
     def step_fourier(
         self,

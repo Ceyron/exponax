@@ -53,3 +53,7 @@ the time step size $\Delta t$, the linear operator in Fourier space $\hat{\mathc
 ---
 
 ::: exponax.etdrk.roots_of_unity
+
+---
+
+::: exponax.etdrk.phi_functions

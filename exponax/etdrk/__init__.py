@@ -9,7 +9,7 @@ from ._etdrk_1 import ETDRK1
 from ._etdrk_2 import ETDRK2
 from ._etdrk_3 import ETDRK3
 from ._etdrk_4 import ETDRK4
-from ._utils import roots_of_unity
+from ._utils import phi_functions, roots_of_unity
 
 __all__ = [
     "BaseETDRK",
@@ -19,4 +19,5 @@ __all__ = [
     "ETDRK3",
     "ETDRK4",
     "roots_of_unity",
+    "phi_functions",
 ]
