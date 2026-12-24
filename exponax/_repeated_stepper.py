@@ -1,9 +1,34 @@
 import equinox as eqx
+import jax.numpy as jnp
 from jaxtyping import Array, Complex, Float
 
 from ._base_stepper import BaseStepper
-from ._spectral import fft, ifft, spatial_shape
+from ._spectral import fft, ifft, oddball_filter_mask, spatial_shape
 from ._utils import repeat
+
+
+def _average_conjugate_pairs(
+    u_hat: Complex[Array, "C ... (N//2)+1"],
+    *,
+    num_spatial_dims: int,
+    num_points: int,
+) -> Complex[Array, "C ... (N//2)+1"]:
+    """
+    Make the stored conjugate pairs of a real-valued state agree again.
+
+    In 2D and 3D, the zero wavenumber of the last axis stores both `û(k)` and
+    `û(-k)`. Round-off separates them. `ifft` discards the difference, so the
+    nonlinear terms never see it, and an unstable linear mode amplifies it without
+    bound. Nyquist modes are left unchanged.
+    """
+    if num_spatial_dims == 1:
+        return u_hat
+    axes = tuple(range(1 - num_spatial_dims, 0))
+    stored = u_hat[..., 0]
+    partner = jnp.roll(jnp.flip(stored, axes), 1, axes).conj()
+    not_nyquist = oddball_filter_mask(num_spatial_dims, num_points)[..., 0]
+    averaged = jnp.where(not_nyquist, 0.5 * stored + 0.5 * partner, stored)
+    return u_hat.at[..., 0].set(averaged)
 
 
 class RepeatedStepper(eqx.Module):
@@ -99,7 +124,15 @@ class RepeatedStepper(eqx.Module):
         - `u_next_hat`: The state after `self.num_sub_steps` time steps in Fourier
             space.
         """
-        return repeat(self.stepper.step_fourier, self.num_sub_steps)(u_hat)
+
+        def sub_step(u_hat):
+            return _average_conjugate_pairs(
+                self.stepper.step_fourier(u_hat),
+                num_spatial_dims=self.num_spatial_dims,
+                num_points=self.num_points,
+            )
+
+        return repeat(sub_step, self.num_sub_steps)(u_hat)
 
     def __call__(
         self,
